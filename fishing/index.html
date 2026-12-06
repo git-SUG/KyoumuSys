@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0a4a6e">
+<meta name="theme-color" content="#0b1a3a">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -15,19 +15,67 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="bar">
-  <button id="back" class="icon-btn" aria-label="一覧に戻る" hidden>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
-  </button>
-  <h1 id="title">釣り情報</h1>
-  <button id="open-settings" class="icon-btn" aria-label="設定">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>
-  </button>
-</header>
 
-<main>
-  <!-- 一覧画面 -->
-  <section id="list-view" class="view">
+<!-- ===== ホーム（潮汐・気象） ===== -->
+<section id="v-home" class="view">
+  <header class="h-top">
+    <h1 id="p-name">地点を選んでください</h1>
+    <button id="fav" class="heart" type="button" aria-pressed="false" aria-label="マイポイントに登録">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 27S4 19.5 4 11.5A6.5 6.5 0 0 1 16 8a6.5 6.5 0 0 1 12 3.5C28 19.5 16 27 16 27z"/><g class="plus"><circle cx="24.5" cy="23.5" r="5.5"/><path d="M24.5 20.5v6M21.5 23.5h6"/></g></svg>
+    </button>
+  </header>
+
+  <nav class="datenav" aria-label="日付">
+    <button id="d-prev" class="d-side prev" type="button"></button>
+    <div class="d-main"><span id="d-date"></span><b id="d-sio"></b></div>
+    <button id="d-next" class="d-side next" type="button"></button>
+    <label class="d-cal" aria-label="日付を選ぶ">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="7" width="22" height="20" rx="2"/><path d="M4 13h22M10 4v6M20 4v6M9 17h3M14 17h3M19 17h3M9 21h3M14 21h3M19 21h3"/><path d="M29 12l3 4-3 4" class="tri"/></svg>
+      <input id="d-pick" type="date">
+    </label>
+  </nav>
+
+  <div class="chart" id="chart">
+    <svg id="tide-chart" role="img" aria-label="潮位グラフ"></svg>
+    <div class="now-box" id="now-box" hidden>
+      <div class="nb"><small>現在潮位</small><b id="now-lv"></b></div>
+      <div class="nb"><small id="now-dir"></small><b id="now-bu"></b></div>
+    </div>
+  </div>
+
+  <div class="wx" id="wx-table" role="table" aria-label="3時間ごとの天気"></div>
+  <p class="wx-note">雨量は3時間の合計（mm）、風速は m/s、波高・周期は沖合の予報値です。</p>
+
+  <div class="strip">
+    <span class="sst" id="sst"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4a2 2 0 0 1 4 0v9.5a4 4 0 1 1-4 0z"/><path d="M12 9v7"/><path d="M16 6h3M16 9h3"/></svg><span id="sst-v">水温 —</span></span>
+    <span class="count" id="countdown"></span>
+  </div>
+
+  <div class="bottom">
+    <div class="moonp">
+      <svg id="moon" viewBox="0 0 100 100" aria-hidden="true"></svg>
+      <div class="moon-t">
+        <small>月齢</small>
+        <b id="m-age"></b>
+        <span id="m-kyu"></span>
+        <span id="m-rise"></span>
+        <span id="m-set"></span>
+      </div>
+    </div>
+    <div class="days" id="days"></div>
+  </div>
+
+  <details class="hourly">
+    <summary>1時間ごとの表</summary>
+    <div class="scroll"><table id="hourly"></table></div>
+  </details>
+  <p class="credit">気象・潮位・波浪：Open-Meteo ／ 地点：© OpenStreetMap contributors ／ 月齢・旧暦・月の出入り：端末内で計算。予報値なので、釣行前には気象庁の発表も確認してください。<span id="tide-src"></span></p>
+</section>
+
+<!-- ===== マイポイント（検索） ===== -->
+<section id="v-points" class="view" hidden>
+  <header class="h-top"><h1>マイポイント・地点検索</h1></header>
+  <div class="pad">
     <div class="search">
       <label for="pref" class="lbl">都道府県</label>
       <select id="pref"></select>
@@ -37,72 +85,28 @@
     </div>
     <p id="list-status" class="status" role="status">都道府県を選ぶと、釣りポイントと漁港の一覧が出ます。</p>
     <ul id="list" class="list"></ul>
-  </section>
+  </div>
+</section>
 
-  <!-- 詳細画面 -->
-  <section id="detail-view" class="view" hidden>
-    <div class="place">
-      <span id="d-type" class="tag"></span>
-      <h2 id="d-name"></h2>
-      <p id="d-meta" class="meta"></p>
-      <button id="fav" class="ghost" type="button" aria-pressed="false">☆ お気に入り</button>
-    </div>
+<!-- ===== 海図 ===== -->
+<section id="v-map" class="view" hidden>
+  <div id="map" class="map"></div>
+  <div class="mapctl">
+    <div class="layers" id="layer-ctl"></div>
+    <div class="legend-depth" id="legend-depth"></div>
+    <label class="opacity">重ねる濃さ <input id="opacity" type="range" min="0.2" max="1" step="0.05"></label>
+    <p class="note" id="map-note">地図を触ると、その場所の水深を表示します。</p>
+  </div>
+</section>
 
-    <div class="days" role="tablist" aria-label="日付">
-      <button role="tab" data-day="0" aria-selected="true">今日</button>
-      <button role="tab" data-day="1" aria-selected="false">明日</button>
-      <button role="tab" data-day="2" aria-selected="false">明後日</button>
-    </div>
-
-    <article class="card">
-      <div class="card-h">
-        <h3>潮汐</h3>
-        <span id="tide-src" class="src"></span>
-      </div>
-      <div class="tide-top">
-        <div class="moon"><svg id="moon" viewBox="0 0 100 100" role="img" aria-label="月の形"></svg></div>
-        <dl id="tide-sum" class="sum"></dl>
-      </div>
-      <div class="fig fig-tide"><svg id="tide-chart" role="img" aria-label="潮位グラフ"></svg></div>
-      <ul id="tide-events" class="events"></ul>
-    </article>
-
-    <article class="card">
-      <div class="card-h">
-        <h3>風</h3>
-        <span class="src">1時間ごと・m/s</span>
-      </div>
-      <div class="legend"><span><i class="dot sq" style="background:var(--s1)"></i>平均風速</span><span><i class="dot sq" style="background:var(--warn)"></i>平均風速 8 m/s 以上</span><span><i class="tick"></i>最大瞬間風速</span></div>
-      <div class="fig fig-wind"><svg id="wind-chart" role="img" aria-label="風向と風速のグラフ"></svg></div>
-      <p class="note">上の矢印は風が吹いていく向きです。グラフを触ると、その時刻の値が出ます。</p>
-    </article>
-
-    <article class="card">
-      <div class="card-h">
-        <h3>降水量</h3>
-        <span class="src">1時間ごと・mm</span>
-      </div>
-      <div class="fig fig-rain"><svg id="rain-chart" role="img" aria-label="降水量のグラフ"></svg></div>
-      <details>
-        <summary>1時間ごとの表</summary>
-        <div class="scroll"><table id="hourly" class="tbl"></table></div>
-      </details>
-    </article>
-
-    <article class="card">
-      <div class="card-h">
-        <h3>海底地形図</h3>
-        <span id="map-engine" class="src"></span>
-      </div>
-      <div id="map" class="map"></div>
-      <div class="layers" id="layer-ctl"></div>
-      <label class="opacity">重ねる濃さ <input id="opacity" type="range" min="0.1" max="1" step="0.05" value="0.65"></label>
-      <p id="map-note" class="note"></p>
-    </article>
-
-    <p class="credit">気象・潮位：Open-Meteo ／ 地点：© OpenStreetMap contributors ／ 海底地形：GEBCO, Esri。予報値です。釣行の判断は気象庁の発表もあわせて確認してください。</p>
-  </section>
-</main>
+<nav class="tabs" aria-label="メニュー">
+  <a href="#home" data-tab="home"><svg viewBox="0 0 32 32"><path d="M4 15L16 5l12 10v12h-8v-8h-8v8H4z"/></svg>HOME</a>
+  <a href="#points" data-tab="points"><svg viewBox="0 0 32 32"><path d="M16 27S4 19.5 4 11.5A6.5 6.5 0 0 1 16 8a6.5 6.5 0 0 1 12 3.5C28 19.5 16 27 16 27z"/></svg>マイポイント</a>
+  <a href="#map" data-tab="map"><svg viewBox="0 0 32 32" class="line"><circle cx="16" cy="16" r="9"/><circle cx="16" cy="16" r="2.5"/><path d="M16 3v6M16 23v6M3 16h6M23 16h6"/></svg>海図</a>
+  <a href="https://www.jma.go.jp/bosai/nowc/" target="_blank" rel="noopener"><svg viewBox="0 0 32 32" class="line"><path d="M9 18h14a5 5 0 0 0 0-10 7 7 0 0 0-13-1A5.5 5.5 0 0 0 9 18z"/><path d="M10 22l-2 4M15 22l-2 4M20 22l-2 4"/></svg>雨風レーダー</a>
+  <a href="https://www.jma.go.jp/bosai/warning/" target="_blank" rel="noopener"><svg viewBox="0 0 32 32"><path d="M16 4l13 23H3z"/><path d="M16 12v8M16 23v1.5" stroke="#0b1a3a" stroke-width="3" stroke-linecap="round"/></svg>警報・災害</a>
+  <button type="button" id="open-settings"><svg viewBox="0 0 32 32" class="line"><circle cx="16" cy="16" r="4.5"/><path d="M16 3v5M16 24v5M3 16h5M24 16h5M6.8 6.8l3.5 3.5M21.7 21.7l3.5 3.5M6.8 25.2l3.5-3.5M21.7 10.3l3.5-3.5"/></svg>設定</button>
+</nav>
 
 <div id="tip" class="tip" hidden></div>
 
@@ -111,10 +115,15 @@
     <h2>設定</h2>
     <label for="gkey" class="lbl">Google Maps API キー</label>
     <input id="gkey" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="AIza...">
-    <p class="note">キーはこの端末の中だけに保存します。未設定のときは OpenStreetMap の地図で表示します。</p>
+    <p class="note">キーはこの端末の中だけに保存します。未設定のときは OpenStreetMap／航空写真（Esri）の地図で表示します。</p>
+    <label for="datum" class="lbl">潮位の基準</label>
+    <select id="datum">
+      <option value="cdl">潮位表の基準面（推定）…潮見表と同じく干潮付近が 0 cm 前後</option>
+      <option value="msl">平均海面 …平均の海面を 0 cm とする</option>
+    </select>
     <div class="row">
       <button type="button" id="clear-cache" class="ghost">地点キャッシュを消す</button>
-      <button type="submit" id="save-settings" class="primary">保存</button>
+      <button type="submit" class="primary">保存</button>
     </div>
   </form>
 </dialog>

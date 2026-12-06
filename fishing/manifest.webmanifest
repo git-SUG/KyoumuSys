@@ -1,0 +1,14 @@
+{
+  "name": "釣り情報",
+  "short_name": "釣り情報",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0a4a6e",
+  "theme_color": "#0a4a6e",
+  "lang": "ja",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

@@ -520,7 +520,7 @@ const LAYERS = [
   { id: 'contour', name: '等深線',         kind: 'contour', type: 'dem', on: true },
   { id: 'land',    name: '陸の等高線',     kind: 'contour', type: 'dem', on: true },
   { id: 'ccm',     name: '底質・海底地形（国土地理院）', kind: 'seabed', type: 'xyz', url: 'https://cyberjapandata.gsi.go.jp/xyz/ccm1/{z}/{x}/{y}.png', minZ: 14, maxZ: 16, on: true },
-  { id: 'osmbed',  name: '底質（OpenStreetMap）', kind: 'seabed', type: 'vector', on: true },
+  { id: 'osmsea',  name: '暗岩・沈船・魚礁・底質（OSM）', kind: 'seabed', type: 'vector', on: true },
   { id: 'seamark', name: '航路標識', kind: 'chart', type: 'xyz', url: 'https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png', minZ: 9, maxZ: 18, on: false },
   { id: 'gebco',   name: 'GEBCO 海底地形', kind: 'terrain', type: 'wms', on: false },
 ];
@@ -570,7 +570,7 @@ async function demGrid(x, y, z) {
   }
   return out;
 }
-const contourStep = z => z >= 15 ? 5 : z >= 13 ? 10 : z >= 12 ? 20 : z >= 10 ? 50 : z >= 9 ? 100 : 200;
+const contourStep = z => z >= 17 ? 2 : z >= 16 ? 5 : z >= 15 ? 5 : z >= 13 ? 10 : z >= 12 ? 20 : z >= 10 ? 50 : z >= 9 ? 100 : 200;
 async function renderDemTile(cv, x, y, z) {
   const e = await demGrid(x, y, z); if (!e) return;
   const g = cv.getContext('2d');
@@ -652,7 +652,8 @@ function initGoogle() {
   MAP.map = new g.Map($('map'), { center: { lat: 35, lng: 137 }, zoom: 13, mapTypeId: MAP.base === 'photo' ? 'hybrid' : 'roadmap', gestureHandling: 'greedy',
     streetViewControl: false, fullscreenControl: false, mapTypeControl: true, mapTypeControlOptions: { mapTypeIds: ['hybrid', 'roadmap', 'terrain'] } });
   MAP.map.addListener('click', ev => showDepthPopup(ev.latLng.lat(), ev.latLng.lng()));
-  applyLayers();
+  MAP.map.addListener('idle', () => drawUdLabels());
+  applyLayers(); drawUserData();
 }
 function initLeaflet() {
   const L = window.L; MAP.engine = 'leaflet';
@@ -666,7 +667,8 @@ function initLeaflet() {
   MAP.map.on('baselayerchange', e => { MAP.base = e.name === '航空写真' ? 'photo' : 'map'; store.set('base', MAP.base); });
   MAP.map.on('click', e => showDepthPopup(e.latlng.lat, e.latlng.lng));
   MAP.map.attributionControl.addAttribution('水深: AWS Terrain Tiles / 底質: 国土地理院, OSM');
-  applyLayers();
+  MAP.map.on('moveend', () => drawUdLabels());
+  applyLayers(); drawUserData();
 }
 function applyLayers() {
   if (!MAP.map) return;
@@ -697,47 +699,333 @@ function applyLayers() {
   drawSeabed();
 }
 function renderLayerCtl() {
+  $('symleg').innerHTML = ['rock', 'awash', 'wreck', 'reef', 'obst'].map(k => `<span>${SYM[k].svg}${SYM[k].label}</span>`).join('') + '<span><b class="snd" style="background:#dfe9f5;padding:3px 4px;border-radius:4px">12</b>水深点・等深線の数字（m）</span>';
   $('layer-ctl').innerHTML = LAYERS.map(l => `<button type="button" class="chip" data-layer="${l.id}" aria-pressed="${l.on}">${esc(l.name)}</button>`).join('');
   const st = [0, 5, 10, 20, 50, 100, 200, 500, 1000];
   $('legend-depth').innerHTML = `<span>水深</span><span style="flex:1;display:grid;gap:2px;min-width:200px"><span class="bar">${st.map(d => `<span style="background:rgb(${depthColor(d + 0.1).join(',')})"></span>`).join('')}</span>` +
     `<span class="lab">${st.map(d => `<span>${d}</span>`).join('')}</span></span><span>m</span>`;
 }
 
-// OpenStreetMap の底質（seamark:type=seabed_area）
-const BED = { sand: '砂', mud: '泥', clay: '粘土', silt: 'シルト', stone: '石', gravel: '礫', pebbles: '小石', cobbles: '玉石', rock: '岩', boulder: '巨礫', lava: '溶岩', coral: 'サンゴ', shells: '貝殻', weed: '海藻', sandwaves: '砂紋', ground: '地盤' };
-const bedCache = new Map();
-async function loadSeabed(p) {
-  const k = p.lat.toFixed(1) + ',' + p.lon.toFixed(1); if (bedCache.has(k)) return bedCache.get(k);
-  const bb = [p.lat - 0.15, p.lon - 0.2, p.lat + 0.15, p.lon + 0.2].map(v => v.toFixed(4)).join(',');
-  const q = `[out:json][timeout:25];nwr["seamark:type"="seabed_area"](${bb});out geom tags;`;
-  const pr = (async () => {
-    for (const ep of OVERPASS) { try { return (await fetchJSON(ep, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 30000)).elements || []; } catch { /* 次へ */ } }
-    return [];
-  })();
-  bedCache.set(k, pr); return pr;
-}
-async function drawSeabed() {
-  if (!MAP.map) return;
-  MAP.bed.forEach(o => MAP.engine === 'google' ? o.setMap(null) : MAP.map.removeLayer(o)); MAP.bed = [];
-  if (!LY.osmbed.on || !S.sel) return;
-  const els = await loadSeabed(S.sel); if (!LY.osmbed.on) return;
-  for (const el of els) {
-    const t = el.tags || {}, surf = (t['seamark:seabed_area:surface'] || '').split(';').map(v => BED[v.trim()] || v.trim()).filter(Boolean).join('・');
-    if (!surf) continue;
-    const geom = el.geometry?.map(g => [g.lat, g.lon]) || (el.lat != null ? [[el.lat, el.lon]] : null);
-    if (!geom?.length) continue;
-    const c = geom.reduce((s, g) => [s[0] + g[0] / geom.length, s[1] + g[1] / geom.length], [0, 0]);
-    if (MAP.engine === 'google') {
-      const g = google.maps;
-      if (geom.length > 2) MAP.bed.push(new g.Polygon({ map: MAP.map, paths: geom.map(q => ({ lat: q[0], lng: q[1] })), strokeColor: '#b07a3a', strokeWeight: 1, fillColor: '#e0b070', fillOpacity: .18, clickable: false }));
-      MAP.bed.push(new g.Marker({ map: MAP.map, position: { lat: c[0], lng: c[1] }, icon: { path: g.SymbolPath.CIRCLE, scale: 0 }, label: { text: surf, color: '#6a3c10', fontSize: '12px', fontWeight: '700' }, clickable: false }));
-    } else {
-      const L = window.L;
-      if (geom.length > 2) MAP.bed.push(L.polygon(geom, { color: '#b07a3a', weight: 1, fillColor: '#e0b070', fillOpacity: .18, interactive: false }).addTo(MAP.map));
-      MAP.bed.push(L.marker(c, { interactive: false, icon: L.divIcon({ className: '', html: `<span class="bed-lab">${esc(surf)}</span>`, iconSize: null }) }).addTo(MAP.map));
-    }
+// ---------- 海図記号 ----------
+const SVGNS = 'xmlns="http://www.w3.org/2000/svg"';
+const HALO = (d, w = 2) => `<path d="${d}" fill="none" stroke="#fff" stroke-width="${w + 2.5}" stroke-linecap="round"/><path d="${d}" fill="none" stroke="#0a2a5a" stroke-width="${w}" stroke-linecap="round"/>`;
+const SYM = {
+  rock:  { label: '暗岩', svg: `<svg ${SVGNS} viewBox="0 0 24 24">${HALO('M12 4v16M4 12h16')}<g fill="#0a2a5a" stroke="#fff" stroke-width="1"><circle cx="6.5" cy="6.5" r="2"/><circle cx="17.5" cy="6.5" r="2"/><circle cx="6.5" cy="17.5" r="2"/><circle cx="17.5" cy="17.5" r="2"/></g></svg>` },
+  awash: { label: '洗岩・干出岩', svg: `<svg ${SVGNS} viewBox="0 0 24 24">${HALO('M12 4v16M4 12h16M6.5 6.5l11 11M17.5 6.5l-11 11')}</svg>` },
+  wreck: { label: '沈船', svg: `<svg ${SVGNS} viewBox="0 0 24 24">${HALO('M2.5 12h19M8 7v10M12 5.5v13M16 7v10')}</svg>` },
+  reef:  { label: '魚礁', svg: `<svg ${SVGNS} viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="rgba(255,255,255,.75)" stroke="#a0208c" stroke-width="2" stroke-dasharray="3 2"/><path d="M6 12c3-4 8-4 10 0-2 4-7 4-10 0zM16 12l3-3v6z" fill="#a0208c"/></svg>` },
+  obst:  { label: '障害物', svg: `<svg ${SVGNS} viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="rgba(255,255,255,.7)" stroke="#0a2a5a" stroke-width="2" stroke-dasharray="1.5 2.5" stroke-linecap="round"/><text x="12" y="15.5" font-size="8" font-family="sans-serif" font-weight="700" text-anchor="middle" fill="#0a2a5a">Obstn</text></svg>` },
+  mark:  { label: '地点', svg: `<svg ${SVGNS} viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" fill="#ffd43b" stroke="#0a2a5a" stroke-width="2"/></svg>` },
+};
+function addMark(list, lat, lon, kind, text, pop) {
+  const sym = SYM[kind];
+  if (MAP.engine === 'google') {
+    const g = google.maps, icon = sym ? { url: 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(sym.svg), scaledSize: new g.Size(24, 24), anchor: new g.Point(12, 12), labelOrigin: new g.Point(12, 31) }
+      : { path: g.SymbolPath.CIRCLE, scale: 0, labelOrigin: new g.Point(0, 0) };
+    const m = new g.Marker({ map: MAP.map, position: { lat, lng: lon }, icon, zIndex: 5, clickable: !!pop,
+      label: text ? { text: String(text), color: sym ? '#0a2a5a' : '#06245a', fontSize: sym ? '11px' : '12px', fontWeight: '700' } : null });
+    if (pop) m.addListener('click', () => openPopup(lat, lon, pop));
+    list.push(m);
+  } else {
+    const L = window.L;
+    const html = sym ? `${sym.svg}${text ? `<span>${esc(text)}</span>` : ''}` : `<b class="snd">${esc(text)}</b>`;
+    const m = L.marker([lat, lon], { interactive: !!pop, keyboard: false, icon: L.divIcon({ className: sym ? 'sym' : 'sym t', html, iconSize: sym ? [24, 24] : [30, 14], iconAnchor: sym ? [12, 12] : [15, 7] }) });
+    if (pop) m.on('click', e => { L.DomEvent.stopPropagation(e); openPopup(lat, lon, pop); });
+    m.addTo(MAP.map); list.push(m);
   }
 }
+function clearList(list) { if (MAP.map) list.forEach(o => MAP.engine === 'google' ? o.setMap(null) : MAP.map.removeLayer(o)); list.length = 0; }
+const popHTML = (title, rows) => `<div class="pop"><b style="font-size:16px">${esc(title)}</b>${rows.filter(Boolean).map(r => `<br>${esc(r)}`).join('')}</div>`;
+
+// ---------- OpenStreetMap の暗岩・沈船・魚礁・障害物・底質 ----------
+const BED = { sand: '砂', mud: '泥', clay: '粘土', silt: 'シルト', stone: '石', gravel: '礫', pebbles: '小石', cobbles: '玉石', rock: '岩', boulder: '巨礫', lava: '溶岩', coral: 'サンゴ', shells: '貝殻', weed: '海藻', sandwaves: '砂紋', ground: '地盤' };
+const ROCK_WL = { submerged: ['rock', '暗岩'], awash: ['awash', '洗岩'], covers: ['awash', '干出岩'], dry: ['rock', '岩'], always_dry: ['rock', '岩'] };
+const seaCache = new Map();
+async function loadSeaFeatures(p) {
+  const k = p.lat.toFixed(1) + ',' + p.lon.toFixed(1); if (seaCache.has(k)) return seaCache.get(k);
+  const bb = [p.lat - 0.15, p.lon - 0.2, p.lat + 0.15, p.lon + 0.2].map(v => v.toFixed(4)).join(',');
+  const q = `[out:json][timeout:25];(nwr["seamark:type"="seabed_area"](${bb});nwr["seamark:type"~"^(rock|wreck|obstruction)$"](${bb}););out geom tags;`;
+  const pr = (async () => {
+    for (const ep of OVERPASS) { try { return (await fetchJSON(ep, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 30000)).elements || []; } catch { /* 次へ */ } }
+    seaCache.delete(k); return [];
+  })();
+  seaCache.set(k, pr); return pr;
+}
+function osmDepth(t) { for (const [k, v] of Object.entries(t)) if (/(^|:)(depth|valsou)$/i.test(k)) { const n = parseFloat(v); if (!isNaN(n)) return Math.abs(n); } return null; }
+async function drawSeabed() {
+  if (!MAP.map) return;
+  clearList(MAP.bed);
+  if (!LY.osmsea.on || !S.sel) return;
+  const els = await loadSeaFeatures(S.sel); if (!LY.osmsea.on) return;
+  clearList(MAP.bed);
+  for (const el of els) {
+    const t = el.tags || {}, type = t['seamark:type'];
+    const geom = el.geometry?.map(g => [g.lat, g.lon]) || (el.lat != null ? [[el.lat, el.lon]] : el.center ? [[el.center.lat, el.center.lon]] : null);
+    if (!geom?.length) continue;
+    const c = geom.reduce((s, g) => [s[0] + g[0] / geom.length, s[1] + g[1] / geom.length], [0, 0]);
+    if (type === 'seabed_area') {
+      const surf = (t['seamark:seabed_area:surface'] || '').split(';').map(v => BED[v.trim()] || v.trim()).filter(Boolean).join('・');
+      if (!surf) continue;
+      if (MAP.engine === 'google') {
+        if (geom.length > 2) MAP.bed.push(new google.maps.Polygon({ map: MAP.map, paths: geom.map(q => ({ lat: q[0], lng: q[1] })), strokeColor: '#b07a3a', strokeWeight: 1, fillColor: '#e0b070', fillOpacity: .18, clickable: false }));
+        MAP.bed.push(new google.maps.Marker({ map: MAP.map, position: { lat: c[0], lng: c[1] }, icon: { path: google.maps.SymbolPath.CIRCLE, scale: 0 }, label: { text: surf, color: '#6a3c10', fontSize: '12px', fontWeight: '700' }, clickable: false }));
+      } else {
+        const L = window.L;
+        if (geom.length > 2) MAP.bed.push(L.polygon(geom, { color: '#b07a3a', weight: 1, fillColor: '#e0b070', fillOpacity: .18, interactive: false }).addTo(MAP.map));
+        MAP.bed.push(L.marker(c, { interactive: false, icon: L.divIcon({ className: '', html: `<span class="bed-lab">${esc(surf)}</span>`, iconSize: null }) }).addTo(MAP.map));
+      }
+      continue;
+    }
+    let kind = 'obst', label = '障害物';
+    if (type === 'rock') [kind, label] = ROCK_WL[t['seamark:rock:water_level']] || ['rock', '岩'];
+    else if (type === 'wreck') { kind = 'wreck'; label = t['seamark:wreck:category'] === 'dangerous' ? '沈船（危険）' : '沈船'; }
+    else if (t['seamark:obstruction:category'] === 'fish_haven') { kind = 'reef'; label = '魚礁'; }
+    const d = osmDepth(t);
+    addMark(MAP.bed, c[0], c[1], kind, d != null ? f1(d).replace(/\.0$/, '') : '',
+      popHTML(t.name || label, [t.name ? label : '', d != null ? `水深 ${f1(d)} m` : '', '出典：OpenStreetMap（OpenSeaMap）']));
+  }
+}
+
+// ---------- 手持ちの海図データ（端末内だけに保存） ----------
+const UD = { sets: [], drawn: [], labels: [], snd: [], clab: [], iv: +store.get('ud-iv', 0) };
+const idb = (() => {
+  let dbp = null;
+  const open = () => dbp || (dbp = new Promise((res, rej) => {
+    if (!window.indexedDB) return rej(new Error('IndexedDB なし'));
+    const r = indexedDB.open('fishing-charts', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('sets', { keyPath: 'id' });
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const tx = async (mode, fn) => { const db = await open(); return new Promise((res, rej) => { const t = db.transaction('sets', mode), st = t.objectStore('sets'), r = fn(st); t.oncomplete = () => res(r?.result); t.onerror = () => rej(t.error); }); };
+  return { all: () => tx('readonly', st => st.getAll()), put: v => tx('readwrite', st => st.put(v)), del: id => tx('readwrite', st => st.delete(id)) };
+})();
+const DEPTH_KEYS = ['depth', 'DEPTH', 'Depth', 'VALDCO', 'VALSOU', 'DRVAL1', '水深', '深さ', '深度', 'z', 'Z', 'ele', 'elevation', 'ELEV', 'contour', 'CONTOUR', 'level', 'LEVEL', 'value'];
+function depthOf(p, alt) {
+  for (const k of DEPTH_KEYS) if (p[k] != null && p[k] !== '') { const n = parseFloat(String(p[k]).replace(/[^\d.\-]/g, '')); if (!isNaN(n)) return Math.abs(n); }
+  const m = String(p.name ?? p.Name ?? '').match(/^\s*-?(\d+(?:\.\d+)?)\s*(m|ｍ|メートル)?\s*$/); if (m) return +m[1];
+  return alt != null && alt < 0 ? -alt : null;
+}
+function kindOf(p, gt, d) {
+  const txt = ['name', 'Name', 'description', 'desc', 'type', 'category', 'kind', 'class', 'OBJL', '種別', '区分', '名称'].map(k => p[k] ?? '').join(' ');
+  if (/魚礁|漁礁|人工礁|fish.?haven|artificial.?reef|reef/i.test(txt)) return 'reef';
+  if (/洗岩|干出岩|awash/i.test(txt)) return 'awash';
+  if (/暗岩|岩礁|根|rock|UWTROC/i.test(txt)) return 'rock';
+  if (/沈船|wreck/i.test(txt)) return 'wreck';
+  if (/障害|obstruct|OBSTRN/i.test(txt)) return 'obst';
+  if (/Point/.test(gt)) return d != null ? 'sounding' : 'mark';
+  if (/Line/.test(gt)) return d != null ? 'contour' : 'line';
+  return 'area';
+}
+const numsXY = s => s.trim().split(/\s+/).map(c => c.split(',').map(Number));
+function parseKML(text) {
+  const doc = new DOMParser().parseFromString(text, 'text/xml'), feats = [];
+  const tagText = (el, n) => el.getElementsByTagName(n)[0]?.textContent?.trim() ?? '';
+  for (const pm of doc.getElementsByTagName('Placemark')) {
+    const props = { name: tagText(pm, 'name'), description: tagText(pm, 'description') };
+    for (const d of pm.getElementsByTagName('Data')) props[d.getAttribute('name')] = tagText(d, 'value');
+    for (const d of pm.getElementsByTagName('SimpleData')) props[d.getAttribute('name')] = d.textContent.trim();
+    for (const pt of pm.getElementsByTagName('Point')) { const c = numsXY(tagText(pt, 'coordinates'))[0]; feats.push({ type: 'Feature', properties: { ...props, _alt: c[2] }, geometry: { type: 'Point', coordinates: c.slice(0, 2) } }); }
+    for (const ls of pm.getElementsByTagName('LineString')) { const c = numsXY(tagText(ls, 'coordinates')); feats.push({ type: 'Feature', properties: { ...props, _alt: c[0]?.[2] }, geometry: { type: 'LineString', coordinates: c.map(q => q.slice(0, 2)) } }); }
+    for (const pg of pm.getElementsByTagName('Polygon')) { const c = numsXY(tagText(pg.getElementsByTagName('outerBoundaryIs')[0] || pg, 'coordinates')); feats.push({ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: [c.map(q => q.slice(0, 2))] } }); }
+  }
+  return { type: 'FeatureCollection', features: feats };
+}
+function parseGPX(text) {
+  const doc = new DOMParser().parseFromString(text, 'text/xml'), feats = [];
+  const tt = (el, n) => el.getElementsByTagName(n)[0]?.textContent?.trim();
+  for (const w of doc.getElementsByTagName('wpt')) feats.push({ type: 'Feature', properties: { name: tt(w, 'name') || '', description: tt(w, 'desc') || '', type: tt(w, 'type') || '', _alt: tt(w, 'ele') != null ? +tt(w, 'ele') : null }, geometry: { type: 'Point', coordinates: [+w.getAttribute('lon'), +w.getAttribute('lat')] } });
+  for (const tag of ['trkseg', 'rte']) for (const seg of doc.getElementsByTagName(tag)) {
+    const pts = [...seg.getElementsByTagName(tag === 'rte' ? 'rtept' : 'trkpt')].map(q => [+q.getAttribute('lon'), +q.getAttribute('lat')]);
+    if (pts.length > 1) feats.push({ type: 'Feature', properties: { name: tt(seg.parentNode, 'name') || '' }, geometry: { type: 'LineString', coordinates: pts } });
+  }
+  return { type: 'FeatureCollection', features: feats };
+}
+function parseCSV(text) {
+  const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim() && !/^\s*#/.test(l));
+  const sep = lines[0].includes('\t') ? '\t' : lines[0].includes(',') ? ',' : /\s+/;
+  const rows = lines.map(l => l.split(sep).map(c => c.trim().replace(/^"|"$/g, '')));
+  const head = rows[0].some(c => c && isNaN(+c)) ? rows.shift().map(h => h.toLowerCase()) : null;
+  const find = re => head ? head.findIndex(h => re.test(h)) : -1;
+  let la = find(/^(lat|latitude|緯度|y)$/), lo = find(/^(lon|lng|long|longitude|経度|x)$/), de = find(/(depth|水深|深|^z$|valsou|ele)/), nm = find(/(name|名称|種別|kind|type|区分)/);
+  if (la < 0 || lo < 0) { const r = rows.find(r => r.length >= 2 && !isNaN(+r[0]) && !isNaN(+r[1])); if (!r) throw new Error('緯度・経度の列が見つかりません'); if (Math.abs(+r[0]) <= 90 && Math.abs(+r[1]) > 90) { la = 0; lo = 1; } else { lo = 0; la = 1; } if (de < 0 && r.length >= 3 && !isNaN(+r[2])) de = 2; }
+  const feats = [];
+  for (const r of rows) {
+    const lat = +r[la], lon = +r[lo]; if (isNaN(lat) || isNaN(lon)) continue;
+    const props = { name: nm >= 0 ? r[nm] : '' }; if (de >= 0 && r[de] !== '' && !isNaN(+r[de])) props.depth = Math.abs(+r[de]);
+    if (head) head.forEach((h, i) => { if (![la, lo, de, nm].includes(i) && h) props[h] = r[i]; });
+    feats.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: [lon, lat] } });
+  }
+  return { type: 'FeatureCollection', features: feats };
+}
+// 水深点から等深線を作る（逆距離加重で格子化 → マーチングスクエア、1m 刻み）
+function contoursFromSoundings(pts) {
+  let w = Infinity, e = -Infinity, s = Infinity, n = -Infinity;
+  for (const p of pts) { w = Math.min(w, p[0]); e = Math.max(e, p[0]); s = Math.min(s, p[1]); n = Math.max(n, p[1]); }
+  const kx = Math.cos((s + n) / 2 * D2R), spanX = (e - w) * kx, spanY = n - s; if (!(spanX > 0 && spanY > 0)) return [];
+  const cell = Math.max(spanX, spanY) / 220, NX = Math.max(2, Math.ceil(spanX / cell) + 1), NY = Math.max(2, Math.ceil(spanY / cell) + 1);
+  const bucket = new Map(), bk = (i, j) => i + ',' + j;
+  for (const p of pts) { const i = Math.floor((p[0] - w) * kx / cell / 4), j = Math.floor((p[1] - s) / cell / 4); const key = bk(i, j); (bucket.get(key) || bucket.set(key, []).get(key)).push(p); }
+  const grid = new Float32Array(NX * NY), R = cell * 6;
+  for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+    const x = i * cell, y = j * cell, bi = Math.floor(x / cell / 4), bj = Math.floor(y / cell / 4); let sw = 0, sv = 0, hit = false;
+    for (let dj = -2; dj <= 2 && !hit; dj++) for (let di = -2; di <= 2; di++) for (const p of bucket.get(bk(bi + di, bj + dj)) || []) {
+      const dx = (p[0] - w) * kx - x, dy = (p[1] - s) - y, d2 = dx * dx + dy * dy; if (d2 > R * R) continue;
+      if (d2 < 1e-14) { sv = p[2]; sw = 1; hit = true; break; } const q = 1 / d2; sw += q; sv += q * p[2];
+    }
+    grid[j * NX + i] = sw ? sv / sw : NaN;
+  }
+  let mn = Infinity, mx = -Infinity; for (const v of grid) if (!isNaN(v)) { mn = Math.min(mn, v); mx = Math.max(mx, v); }
+  const toLL = (gx, gy) => [w + gx * cell / kx, s + gy * cell], feats = [];
+  for (let L = Math.ceil(mn); L <= mx; L++) {
+    const segs = [];
+    for (let j = 0; j < NY - 1; j++) for (let i = 0; i < NX - 1; i++) {
+      const a = grid[j * NX + i], b = grid[j * NX + i + 1], c = grid[(j + 1) * NX + i + 1], d = grid[(j + 1) * NX + i];
+      if (isNaN(a) || isNaN(b) || isNaN(c) || isNaN(d)) continue;
+      const idx = (a > L ? 8 : 0) | (b > L ? 4 : 0) | (c > L ? 2 : 0) | (d > L ? 1 : 0); if (idx === 0 || idx === 15) continue;
+      const t = (p, q) => (L - p) / (q - p);
+      const T = toLL(i + t(a, b), j), Rr = toLL(i + 1, j + t(b, c)), B = toLL(i + t(d, c), j + 1), Lf = toLL(i, j + t(a, d));
+      const P = { 1: [[Lf, B]], 2: [[B, Rr]], 3: [[Lf, Rr]], 4: [[T, Rr]], 5: [[Lf, T], [B, Rr]], 6: [[T, B]], 7: [[Lf, T]], 8: [[Lf, T]], 9: [[T, B]], 10: [[T, Rr], [Lf, B]], 11: [[T, Rr]], 12: [[Lf, Rr]], 13: [[B, Rr]], 14: [[Lf, B]] }[idx];
+      segs.push(...P);
+    }
+    if (segs.length) feats.push({ type: 'Feature', properties: { _d: L, _k: 'contour', _gen: 1 }, geometry: { type: 'MultiLineString', coordinates: joinSegs(segs) } });
+  }
+  return feats;
+}
+function joinSegs(segs) { // 線分をつないで折れ線にする
+  const key = p => p[0].toFixed(7) + ',' + p[1].toFixed(7), ends = new Map(), used = new Uint8Array(segs.length), out = [];
+  segs.forEach((sg, i) => { for (const p of sg) { const k = key(p); (ends.get(k) || ends.set(k, []).get(k)).push(i); } });
+  for (let i = 0; i < segs.length; i++) {
+    if (used[i]) continue; used[i] = 1; const line = [segs[i][0], segs[i][1]];
+    for (const dir of [1, 0]) for (;;) {
+      const tip = dir ? line[line.length - 1] : line[0], nx = (ends.get(key(tip)) || []).find(k => !used[k]); if (nx == null) break;
+      used[nx] = 1; const [p, q] = segs[nx], other = key(p) === key(tip) ? q : p; dir ? line.push(other) : line.unshift(other);
+    }
+    out.push(line);
+  }
+  return out;
+}
+function normalizeFC(fc) {
+  if (fc.type === 'Feature') fc = { type: 'FeatureCollection', features: [fc] };
+  if (!Array.isArray(fc.features)) throw new Error('対応していない形式です');
+  const out = [];
+  const explode = f => { const g = f.geometry; if (!g) return; if (g.type === 'GeometryCollection') g.geometries.forEach(gg => explode({ ...f, geometry: gg })); else if (g.type === 'MultiPoint') g.coordinates.forEach(c => out.push({ ...f, geometry: { type: 'Point', coordinates: c } })); else out.push(f); };
+  fc.features.forEach(explode);
+  let bad = 0;
+  for (const f of out) {
+    const p = f.properties = f.properties || {}, first = JSON.stringify(f.geometry.coordinates).match(/-?\d+(\.\d+)?/g)?.slice(0, 2).map(Number);
+    if (!first || Math.abs(first[0]) > 180 || Math.abs(first[1]) > 90) bad++;
+    if (p._d == null) p._d = depthOf(p, p._alt ?? (f.geometry.type === 'Point' ? f.geometry.coordinates[2] : null));
+    if (!p._k) p._k = kindOf(p, f.geometry.type, p._d);
+  }
+  if (bad > out.length / 2) throw new Error('座標が緯度経度（度）ではありません。平面直角座標などは、緯度経度（WGS84／JGD2011）に変換してから読み込んでください');
+  return { type: 'FeatureCollection', features: out };
+}
+async function importFiles(files) {
+  const msg = $('ud-msg');
+  for (const file of files) {
+    msg.textContent = `${file.name} を読み込んでいます…`;
+    try {
+      const ext = file.name.split('.').pop().toLowerCase(); let fc;
+      if (ext === 'zip') {
+        if (!window.shp) await loadScript('https://cdn.jsdelivr.net/npm/shpjs@4.0.4/dist/shp.min.js');
+        const r = await window.shp(await file.arrayBuffer()); fc = Array.isArray(r) ? { type: 'FeatureCollection', features: r.flatMap(x => x.features) } : r;
+      } else {
+        const text = await file.text();
+        fc = ext === 'kml' ? parseKML(text) : ext === 'gpx' ? parseGPX(text) : /^(csv|txt|xyz|tsv)$/.test(ext) ? parseCSV(text) : JSON.parse(text);
+      }
+      fc = normalizeFC(fc);
+      const snd = fc.features.filter(f => f.properties._k === 'sounding').map(f => [...f.geometry.coordinates.slice(0, 2), f.properties._d]);
+      const hasLines = fc.features.some(f => f.properties._k === 'contour');
+      let gen = 0;
+      if (snd.length >= 20 && !hasLines) { const cs = contoursFromSoundings(snd); gen = cs.length; fc.features.push(...cs); }
+      const set = { id: 'u' + Date.now() + Math.random().toString(36).slice(2, 6), name: file.name, added: Date.now(), on: true, fc };
+      await idb.put(set); UD.sets.push(set);
+      msg.textContent = `${file.name}：${fc.features.length - gen}件を読み込みました${gen ? `（水深点から等深線を ${gen} 本作成）` : ''}。`;
+      renderUdList(); await ensureMap(); drawUserData(); fitSet(set);
+    } catch (e) { msg.textContent = `${file.name} を読み込めませんでした：${e.message}`; }
+  }
+}
+function setBounds(set) {
+  let w = 180, e = -180, s = 90, n = -90;
+  const walk = c => { if (typeof c[0] === 'number') { w = Math.min(w, c[0]); e = Math.max(e, c[0]); s = Math.min(s, c[1]); n = Math.max(n, c[1]); } else c.forEach(walk); };
+  set.fc.features.forEach(f => walk(f.geometry.coordinates)); return [[s, w], [n, e]];
+}
+function fitSet(set) {
+  if (!MAP.map) return; const b = setBounds(set);
+  if (MAP.engine === 'google') MAP.map.fitBounds(new google.maps.LatLngBounds({ lat: b[0][0], lng: b[0][1] }, { lat: b[1][0], lng: b[1][1] }));
+  else MAP.map.fitBounds(b, { maxZoom: 16 });
+}
+const ivOK = d => !UD.iv || Math.abs(d / UD.iv - Math.round(d / UD.iv)) < 1e-6;
+const isMajor = d => Math.abs(d / 5 - Math.round(d / 5)) < 1e-6;
+function lineStyle(p) {
+  if (p._k === 'contour') { const sh = p._d <= 5; return { color: sh ? '#0a6fc2' : '#0a2a5a', weight: isMajor(p._d) ? 2 : 1, opacity: .95 }; }
+  if (p._k === 'area') return { color: '#7a3db8', weight: 1.5, fillColor: '#b98be0', fillOpacity: .12 };
+  if (p._k === 'reef') return { color: '#a0208c', weight: 2, dashArray: '5 4', fillColor: '#a0208c', fillOpacity: .1 };
+  if (p._k === 'rock' || p._k === 'awash') return { color: '#0a2a5a', weight: 2, dashArray: '2 4', fillColor: '#0a2a5a', fillOpacity: .08 };
+  return { color: '#6a3c10', weight: 1.5 };
+}
+function featurePop(p) {
+  const kind = SYM[p._k]?.label || (p._k === 'contour' ? '等深線' : p._k === 'sounding' ? '水深点' : '');
+  const extra = Object.entries(p).filter(([k, v]) => !k.startsWith('_') && v !== '' && v != null && typeof v !== 'object' && !/^(name|description)$/i.test(k)).slice(0, 6).map(([k, v]) => `${k}: ${v}`);
+  return popHTML(p.name || p.Name || kind || '読み込んだデータ', [p.name ? kind : '', p._d != null ? `水深 ${f1(p._d)} m` : '', p.description ? String(p.description).replace(/<[^>]*>/g, ' ').slice(0, 200) : '', ...extra]);
+}
+function drawUserData() {
+  if (!MAP.map) return;
+  UD.drawn.forEach(o => { if (MAP.engine === 'google') o.setMap(null); else MAP.map.removeLayer(o); }); UD.drawn = [];
+  const marks = []; UD.snd = []; UD.clab = [];
+  for (const set of UD.sets.filter(x => x.on)) {
+    const shapes = set.fc.features.filter(f => !/Point/.test(f.geometry.type) && (f.properties._k !== 'contour' || ivOK(f.properties._d)));
+    const points = set.fc.features.filter(f => /Point/.test(f.geometry.type));
+    const snd = points.filter(f => f.properties._k === 'sounding'), sym = points.filter(f => f.properties._k !== 'sounding');
+    if (MAP.engine === 'google') {
+      const data = new google.maps.Data({ map: MAP.map }); data.addGeoJson({ type: 'FeatureCollection', features: shapes });
+      data.setStyle(f => { const p = {}; f.forEachProperty((v, k) => { p[k] = v; }); const st = lineStyle(p); return { strokeColor: st.color, strokeWeight: st.weight, strokeOpacity: st.opacity ?? 1, fillColor: st.fillColor, fillOpacity: st.fillOpacity ?? 0, zIndex: 4 }; });
+      data.addListener('click', ev => { const p = {}; ev.feature.forEachProperty((v, k) => { p[k] = v; }); openPopup(ev.latLng.lat(), ev.latLng.lng(), featurePop(p)); });
+      UD.drawn.push(data);
+    } else {
+      const L = window.L, rend = MAP.canvas || (MAP.canvas = L.canvas({ padding: 0.3 }));
+      const gl = L.geoJSON({ type: 'FeatureCollection', features: shapes }, { renderer: rend, style: f => lineStyle(f.properties),
+        onEachFeature: (f, l) => { if (f.properties._d != null) l.bindTooltip(`水深 ${f1(f.properties._d)} m`, { sticky: true }); l.on('click', ev => { L.DomEvent.stopPropagation(ev); openPopup(ev.latlng.lat, ev.latlng.lng, featurePop(f.properties)); }); } });
+      gl.addTo(MAP.map); UD.drawn.push(gl);
+    }
+    // 等深線の数字の候補（各線の 1/4・3/4 の位置）と水深点は、縮尺に合わせて間引いて描く
+    for (const f of shapes) {
+      const p = f.properties; if (p._k !== 'contour') continue;
+      const lines = f.geometry.type === 'MultiLineString' ? f.geometry.coordinates : [f.geometry.coordinates];
+      for (const ln of lines) if (ln.length >= 4) for (const k of [ln.length >> 2, (ln.length * 3) >> 2]) UD.clab.push([ln[k][1], ln[k][0], p._d]);
+    }
+    for (const f of snd) { const c = f.geometry.coordinates; UD.snd.push([c[1], c[0], f.properties._d]); }
+    for (const f of sym) { const c = f.geometry.coordinates; addMark(marks, c[1], c[0], SYM[f.properties._k] ? f.properties._k : 'mark', f.properties._d != null ? f1(f.properties._d).replace(/\.0$/, '') : '', featurePop(f.properties)); }
+  }
+  UD.drawn.push(...marks);
+  drawUdLabels();
+}
+// 画面上で重ならないよう、格子ごとに1つだけ数字を出す（水深点は浅い方を優先＝海図の慣例）
+function drawUdLabels() {
+  if (!MAP.map) return;
+  clearList(UD.labels);
+  const z = MAP.map.getZoom(), sc = 256 * 2 ** z, b = MAP.map.getBounds();
+  const inView = MAP.engine === 'google' ? (la, lo) => b.contains({ lat: la, lng: lo }) : (la, lo) => b.contains([la, lo]);
+  const px = (la, lo) => [(lo + 180) / 360 * sc, (1 - Math.log(Math.tan(la * D2R) + 1 / Math.cos(la * D2R)) / Math.PI) / 2 * sc];
+  const pick = (list, cell, better, max) => {
+    const g = new Map();
+    for (const it of list) { if (!inView(it[0], it[1])) continue; const [x, y] = px(it[0], it[1]), k = Math.floor(x / cell) + ',' + Math.floor(y / cell), cur = g.get(k); if (!cur || better(it, cur)) g.set(k, it); }
+    return [...g.values()].slice(0, max);
+  };
+  const lab = d => f1(d).replace(/\.0$/, '');
+  for (const it of pick(UD.clab.filter(c => isMajor(c[2]) || UD.iv >= 5 || z >= 17), 110, (a, c) => isMajor(a[2]) && !isMajor(c[2]), 300)) addMark(UD.labels, it[0], it[1], null, lab(it[2]), null);
+  if (z >= 13) for (const it of pick(UD.snd, 34, (a, c) => a[2] < c[2], 600)) addMark(UD.labels, it[0], it[1], null, lab(it[2]), null);
+}
+function renderUdList() {
+  $('ud-list').innerHTML = UD.sets.length ? UD.sets.map(s => {
+    const c = {}; s.fc.features.forEach(f => { c[f.properties._k] = (c[f.properties._k] || 0) + 1; });
+    const sum = [['contour', '等深線'], ['sounding', '水深点'], ['reef', '魚礁'], ['rock', '暗岩・根'], ['awash', '洗岩'], ['wreck', '沈船'], ['obst', '障害物'], ['area', '区域'], ['line', '線'], ['mark', '地点']].filter(([k]) => c[k]).map(([k, n]) => `${n}${c[k]}`).join('・');
+    return `<li><label><input type="checkbox" data-ud-on="${s.id}" ${s.on ? 'checked' : ''}> <b>${esc(s.name)}</b></label><span>${esc(sum)}</span>` +
+      `<span class="ud-btns"><button type="button" class="ghost" data-ud-fit="${s.id}">表示</button><button type="button" class="ghost" data-ud-del="${s.id}">削除</button></span></li>`;
+  }).join('') : '<li class="none">まだ読み込んだデータはありません。</li>';
+}
+async function loadUserSets() { try { UD.sets = (await idb.all()) || []; } catch { UD.sets = []; } renderUdList(); if (MAP.map) drawUserData(); }
+
 function refreshMarkers() {
   if (!MAP.map) return;
   MAP.markers.forEach(m => MAP.engine === 'google' ? m.setMap(null) : MAP.map.removeLayer(m)); MAP.markers = [];
@@ -840,6 +1128,16 @@ document.addEventListener('click', e => {
   if (u) { const p = [...S.points, ...S.favs, S.sel].find(x => x && x.id === u.dataset.id); if (p) selectPoint(p); }
 });
 addEventListener('hashchange', route);
+$('ud-file').addEventListener('change', e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) importFiles(f); });
+$('ud-iv').value = String(UD.iv);
+$('ud-iv').addEventListener('change', e => { UD.iv = +e.target.value; store.set('ud-iv', UD.iv); drawUserData(); });
+$('ud-list').addEventListener('click', async e => {
+  const t = e.target, on = t.dataset.udOn, fit = t.dataset.udFit, del = t.dataset.udDel;
+  if (on) { const s = UD.sets.find(x => x.id === on); s.on = t.checked; idb.put(s).catch(() => {}); drawUserData(); }
+  if (fit) { const s = UD.sets.find(x => x.id === fit); await ensureMap(); fitSet(s); }
+  if (del) { const s = UD.sets.find(x => x.id === del); if (t.dataset.sure !== '1') { t.dataset.sure = '1'; t.textContent = 'もう一度押すと削除'; return; }
+    await idb.del(del).catch(() => {}); UD.sets = UD.sets.filter(x => x !== s); renderUdList(); drawUserData(); }
+});
 
 const dlg = $('settings');
 $('open-settings').addEventListener('click', () => { $('gkey').value = store.get('gkey', ''); $('datum').value = S.datum; dlg.showModal ? dlg.showModal() : dlg.setAttribute('open', ''); });
@@ -857,7 +1155,7 @@ $('clear-cache').addEventListener('click', () => {
 });
 
 /* ================= 起動 ================= */
-renderChips(); renderLayerCtl();
+renderChips(); renderLayerCtl(); loadUserSets();
 if (S.pref) loadPoints(S.pref);
 route();
 if (S.sel) selectPoint(S.sel, false);

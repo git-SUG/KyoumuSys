@@ -96,6 +96,20 @@
     <div class="legend-depth" id="legend-depth"></div>
     <label class="opacity">重ねる濃さ <input id="opacity" type="range" min="0.2" max="1" step="0.05"></label>
     <p class="note" id="map-note">地図を触ると、その場所の水深を表示します。</p>
+    <div class="symleg" id="symleg"></div>
+    <details class="ud" open>
+      <summary>手持ちの海図データ（等深線・魚礁・根・暗岩）</summary>
+      <div class="ud-row">
+        <label class="primary file">ファイルを読み込む<input id="ud-file" type="file" multiple accept=".geojson,.json,.kml,.gpx,.csv,.tsv,.txt,.xyz,.zip"></label>
+        <label class="ud-iv">等深線の間隔
+          <select id="ud-iv"><option value="0">すべて</option><option value="1">1 m</option><option value="2">2 m</option><option value="5">5 m</option><option value="10">10 m</option></select>
+        </label>
+      </div>
+      <p id="ud-msg" class="note" role="status"></p>
+      <ul id="ud-list" class="ud-list"></ul>
+      <p class="note">対応形式：GeoJSON、KML、GPX、CSV（緯度・経度・水深）、Shapefile（zip）。水深点（CSV など）だけのデータは、1 m 間隔の等深線をこの端末で作ります。
+        読み込んだデータはこの iPhone の中だけに保存し、外部へは送りません。日本水路協会などの有償データは、利用許諾の範囲内でお使いください。</p>
+    </details>
   </div>
 </section>
 
